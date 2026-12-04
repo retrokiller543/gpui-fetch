@@ -1,6 +1,8 @@
-use std::future::Future;
+use std::future::{Future, pending};
 
-use gpui::{App, Task};
+use gpui::{App, AsyncApp, Task};
+
+use crate::compat;
 
 #[cfg(feature = "tokio")]
 pub(crate) mod tokio;
@@ -15,6 +17,37 @@ pub trait Executor {
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static;
+
+    /// Spawns `future` from an async context, such as the body of a query that takes
+    /// `cx: &mut AsyncApp`.
+    ///
+    /// Such a query runs on the main thread, so it can use `cx` before and after the work it
+    /// hands off here:
+    ///
+    /// ```ignore
+    /// #[query]
+    /// async fn item(cx: &mut AsyncApp, id: u64) -> reqwest::Result<Item> {
+    ///     let api = cx.try_read_global(|api: &Api, _| api.clone()).expect("Api is set");
+    ///
+    ///     Tokio::spawn_from(cx, async move { api.item(id).await }).await
+    /// }
+    /// ```
+    ///
+    /// With the official `gpui` crate, if the app has been released the returned task never
+    /// resolves, which only happens while the app shuts down and drops its tasks. `gpui-pre`
+    /// panics in that case instead.
+    fn spawn_from<F>(cx: &AsyncApp, future: F) -> Task<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let fallback = cx.background_executor().clone();
+
+        match compat::update(cx, |cx| Self::spawn(cx, future)) {
+            Some(task) => task,
+            None => fallback.spawn(pending()),
+        }
+    }
 }
 
 /// Runs fetches on GPUI's background thread pool; the default executor of `#[query]`.

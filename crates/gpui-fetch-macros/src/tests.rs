@@ -69,7 +69,7 @@ fn executor_option_selects_executor() {
 fn async_app_param_implies_local_and_is_not_a_key() {
     let out = expand_ok("", "async fn f(cx: &mut AsyncApp, id: u64) -> u8 { 1 }");
 
-    assert!(out.contains("cx . spawn"), "{out}");
+    assert!(out.contains("__gpui_fetch_cx . spawn"), "{out}");
     assert!(out.contains("type Key = u64"), "{out}");
 }
 
@@ -141,4 +141,65 @@ fn rejects_unknown_options() {
     let err = expand_err("cache_time = 5", "async fn f() {}");
 
     assert!(err.contains("unsupported #[query] option"), "{err}");
+}
+
+#[test]
+fn app_params_are_read_from_app_and_left_out_of_the_key() {
+    let out = expand_ok(
+        "executor = my::Exec",
+        "async fn item(#[app] api: Api, id: u64, #[app] cfg: Config) -> u8 { 1 }",
+    );
+
+    assert!(out.contains("type Key = u64 ;"), "{out}");
+    assert!(
+        out.contains(
+            "let api : Api = < Api as :: gpui_fetch :: FromApp > :: from_app (__gpui_fetch_cx)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("let cfg : Config ="), "{out}");
+    assert!(out.contains("__gpui_fetch_item (api , id , cfg)"), "{out}");
+    assert!(out.contains("fn item (cx : & mut"), "{out}");
+    assert!(!out.contains("# [app]"), "{out}");
+}
+
+#[test]
+fn key_named_cx_does_not_collide_with_the_app() {
+    let out = expand_ok("", "async fn f(cx: u64) -> u8 { 1 }");
+
+    assert!(
+        out.contains("fn fetch (cx : Self :: Key , __gpui_fetch_cx :"),
+        "{out}"
+    );
+}
+
+#[test]
+fn rejects_app_with_arguments() {
+    let err = expand_err("", "async fn f(#[app(x)] a: Api) {}");
+
+    assert!(err.contains("takes no arguments"), "{err}");
+}
+
+#[test]
+fn rejects_borrowed_app_params() {
+    let err = expand_err("", "async fn f(#[app] a: &Api) {}");
+
+    assert!(err.contains("must be owned"), "{err}");
+}
+
+#[test]
+fn rejects_app_on_async_app() {
+    let err = expand_err("", "async fn f(#[app] cx: &mut AsyncApp) {}");
+
+    assert!(err.contains("cannot be `#[app]`"), "{err}");
+}
+
+#[test]
+fn rejects_executor_with_async_app() {
+    let err = expand_err(
+        "executor = my::Exec",
+        "async fn f(cx: &mut AsyncApp, id: u64) -> u8 { 1 }",
+    );
+
+    assert!(err.contains("runs on the main thread"), "{err}");
 }

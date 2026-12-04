@@ -6,6 +6,9 @@ use crate::async_value::AsyncValue;
 use crate::stage::Stage;
 
 mod cache;
+mod from_app;
+
+pub use from_app::FromApp;
 
 /// An async fetch keyed by `Key`, whose result is shared by everyone asking for the same key.
 ///

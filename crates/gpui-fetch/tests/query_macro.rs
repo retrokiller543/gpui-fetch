@@ -3,10 +3,13 @@
 use std::convert::Infallible;
 
 use gpui::{
-    AnyElement, App, AsyncApp, IntoElement, ParentElement, RenderOnce, TestAppContext, Window, div,
+    AnyElement, App, AsyncApp, Global, IntoElement, ParentElement, RenderOnce, TestAppContext,
+    Window, div,
 };
 
-use gpui_fetch::{Failed, Loading, Query, Ready, Stage, query, render_stage, stage_view};
+use gpui_fetch::{
+    Background, Executor, Failed, Loading, Query, Ready, Stage, query, render_stage, stage_view,
+};
 
 /// Error returned by the failing test query.
 #[derive(Debug, PartialEq)]
@@ -32,6 +35,24 @@ async fn plain(value: u32) -> u32 {
 #[query]
 async fn with_app(_cx: &mut AsyncApp, value: u32) -> u32 {
     value
+}
+
+/// App state an `#[app]` parameter reads.
+#[derive(Clone)]
+struct Scale(u32);
+
+impl Global for Scale {}
+
+#[query]
+async fn scaled(#[app] scale: Scale, value: u32) -> u32 {
+    scale.0 * value
+}
+
+#[query]
+async fn offloaded(cx: &mut AsyncApp, value: u32) -> u32 {
+    let scale = cx.try_read_global(|scale: &Scale, _| scale.0).unwrap_or(1);
+
+    Background::spawn_from(cx, async move { scale * value }).await
 }
 
 /// A view rendered once per stage.
@@ -71,6 +92,7 @@ fn generated_types_follow_the_signature() {
     assert_query::<Unreachable, (u64, String), String, Offline>();
     assert_query::<PlainQuery, u32, u32, Infallible>();
     assert_query::<WithAppQuery, u32, u32, Infallible>();
+    assert_query::<ScaledQuery, u32, u32, Infallible>();
     assert_eq!(DoubledQuery::NAME, "doubled");
 }
 
@@ -101,5 +123,46 @@ fn accessor_fetches_through_the_executor(cx: &mut TestAppContext) {
         app.read_with(cx, |s, _| s.value().data().copied()),
         Some(5),
         "AsyncApp query settles"
+    );
+}
+
+#[gpui::test]
+fn app_params_are_read_on_each_fetch(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Scale(2)));
+
+    let state = cx.update(|cx| scaled(cx, 5));
+
+    cx.run_until_parked();
+
+    let first = state.read_with(cx, |s, _| s.value().data().copied());
+
+    cx.update(|cx| cx.set_global(Scale(3)));
+    state.update(cx, |s, cx| s.refetch(cx));
+    cx.run_until_parked();
+
+    let second = state.read_with(cx, |s, _| s.value().data().copied());
+
+    assert_eq!(
+        first,
+        Some(10),
+        "the fetch reads the global it started with"
+    );
+    assert_eq!(second, Some(15), "a refetch reads the global again");
+}
+
+#[gpui::test]
+fn async_app_queries_hand_work_to_an_executor(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(Scale(4)));
+
+    let state = cx.update(|cx| offloaded(cx, 3));
+
+    cx.run_until_parked();
+
+    let data = state.read_with(cx, |s, _| s.value().data().copied());
+
+    assert_eq!(
+        data,
+        Some(12),
+        "the body reads app state, then awaits the spawned work"
     );
 }
