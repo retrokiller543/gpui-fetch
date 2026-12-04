@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# Lockstep versioning: both crates share this version, and a release PR moves it
+# and the `=x.y.z` pin below together (release-plz.toml).
+# 0.0.0 means never released; the first release PR sets the first version.
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/retrokiller543/gpui-fetch"
+keywords = ["gpui", "query", "async", "cache", "ui"]
+categories = ["gui", "asynchronous", "caching"]
+
+[workspace.dependencies]
+# Pinned exactly: the macro emits paths into gpui-fetch's hidden API, so
+# mismatched versions must be impossible to resolve.
+gpui-fetch-macros = { path = "crates/gpui-fetch-macros", version = "=0.0.0" }
+
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

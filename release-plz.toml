@@ -1,0 +1,44 @@
+# Releases follow retrokiller543/release-flow (see .github/workflows/release.yaml): running the
+# Release workflow on a branch opens a release PR into that branch, with the version release-plz
+# proposes (or the given X.Y.Z) and an optional -<pre>.<n> suffix; merging it publishes a
+# pre-release. A stable version publishes when it reaches master, which never holds a pre-release.
+# The actions set `release_always` and a per-branch `pr_branch_prefix` in a copy of this file.
+#
+# gpui-fetch is released in lockstep with gpui-fetch-macros: both share
+# `[workspace.package] version`, and the macros pin in `[workspace.dependencies]` is exact
+# (`=x.y.z`), because the macro emits paths into gpui-fetch's hidden API. `version_group` makes
+# release-plz propose one version for both, and the release PR moves the pin with it. gpui-fetch
+# owns the one changelog (CHANGELOG.md at the root, including the macros' commits), the
+# `v<version>` tag and the GitHub release.
+[workspace]
+# The next version also follows the public API: cargo-semver-checks against the last published
+# version turns a breaking change into a major bump (a minor one while 0.x).
+semver_check = true
+changelog_update = false
+git_tag_enable = false
+# Only gpui-fetch creates a tag (`v<version>`, below). The macros get their own name, never
+# created: `release-plz release` skips a crate whose tag exists before it asks crates.io, so with
+# a shared name a retry after a partial publish would skip the macros.
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_enable = false
+# A version with a pre-release suffix becomes a GitHub pre-release, never "latest".
+git_release_type = "auto"
+pr_labels = ["release"]
+
+[[package]]
+name = "gpui-fetch"
+version_group = "gpui-fetch"
+changelog_update = true
+changelog_path = "./CHANGELOG.md"
+changelog_include = ["gpui-fetch-macros"]
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+git_release_name = "v{{ version }}"
+
+[[package]]
+name = "gpui-fetch-macros"
+version_group = "gpui-fetch"
+# cargo-semver-checks has no library API to read in a proc-macro crate ("nothing to semver-check");
+# a breaking change to the attribute's syntax needs a `!` commit to bump the version.
+semver_check = false

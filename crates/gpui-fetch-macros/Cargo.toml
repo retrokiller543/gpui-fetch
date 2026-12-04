@@ -1,0 +1,18 @@
+[package]
+name = "gpui-fetch-macros"
+description = "The #[query] attribute of gpui-fetch"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true

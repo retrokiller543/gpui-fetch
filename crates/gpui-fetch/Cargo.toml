@@ -1,0 +1,31 @@
+[package]
+name = "gpui-fetch"
+description = "Cached, deduplicated, auto-disposing async queries for GPUI, with type-state views"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[package.metadata.docs.rs]
+features = ["gpui", "macros", "tokio"]
+
+[features]
+default = ["gpui", "macros"]
+# Exactly one GPUI flavor must be enabled; they are distinct crates whose types do not mix.
+gpui = ["dep:gpui"]
+gpui-pre = ["dep:gpui-pre"]
+macros = ["dep:gpui-fetch-macros"]
+tokio = ["dep:tokio"]
+test-support = ["gpui?/test-support", "gpui-pre?/test-support"]
+
+[dependencies]
+gpui = { version = "0.2", optional = true, default-features = false }
+gpui-pre = { version = "0.3", optional = true, default-features = false }
+gpui-fetch-macros = { workspace = true, optional = true }
+tokio = { version = "1", optional = true, default-features = false, features = ["rt", "rt-multi-thread"] }
+
+[dev-dependencies]
+gpui-fetch = { path = ".", default-features = false, features = ["test-support", "macros"] }

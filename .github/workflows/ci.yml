@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # master only holds stable versions; pre-releases publish from release branches (release.yaml).
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: retrokiller543/release-flow/check@v1
+
+  # The GPUI flavors are mutually exclusive features, so each is linted and tested on its own
+  # rather than with --all-features.
+  check:
+    name: ${{ matrix.flavor }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [gpui, gpui-pre]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install GPUI's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.flavor }}
+      - if: matrix.flavor == 'gpui'
+        run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --no-default-features --features gpui-fetch/${{ matrix.flavor }},gpui-fetch/macros,gpui-fetch/tokio
+      - run: cargo clippy -p gpui-fetch --no-default-features --features ${{ matrix.flavor }}
+      - run: cargo test --workspace --no-default-features --features gpui-fetch/${{ matrix.flavor }},gpui-fetch/macros,gpui-fetch/tokio
+      - run: cargo doc -p gpui-fetch --no-deps --no-default-features --features ${{ matrix.flavor }},macros,tokio
+        env:
+          RUSTDOCFLAGS: -D warnings

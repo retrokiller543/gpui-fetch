@@ -1,0 +1,90 @@
+name: Release
+
+# Releases follow retrokiller543/release-flow (its README has the whole flow):
+# - Run this workflow by hand on a branch to open a release PR into that branch. release-plz
+#   proposes the next X.Y.Z from the conventional commits and cargo-semver-checks; `version`
+#   replaces it when the next version is known, and `pre` appends -<pre>.<n>, n counted from the
+#   tags. An empty `pre` is a stable release, which also folds its pre-releases' changelog
+#   sections into its own. Nothing new to release fails the run.
+# - A push that changes the version publishes, which is what merging a release PR does: a
+#   pre-release from a release branch, as a GitHub pre-release; a stable version only from
+#   master. master never holds a pre-release (the CI `version` job), and its 0.0.0 means never
+#   released, so the first release PR needs `version` (e.g. 0.1.0).
+#
+# Secrets:
+# - CARGO_REGISTRY_TOKEN: a crates.io token with publish-new and publish-update.
+# - RELEASE_PLZ_TOKEN: a fine-grained token with Contents and Pull requests: read and write.
+#   Pushes and PRs made with the built-in GITHUB_TOKEN don't trigger CI, so the release PR's
+#   checks would never run without it.
+
+on:
+  push:
+    branches: [master, "release/**"]
+    paths: [Cargo.toml] # the workspace version lives here
+  workflow_dispatch:
+    inputs:
+      pre:
+        description: "Pre-release label (pre, rc, ...): publishes X.Y.Z-<label>.<n>. Empty for a stable release."
+        default: pre
+        type: string
+      version:
+        description: "X.Y.Z, when you know it (the first release needs one, e.g. 0.1.0); empty lets release-plz choose"
+        default: ""
+        type: string
+
+jobs:
+  # Release merges only: anything on master, a release PR's squash commit elsewhere.
+  publish:
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref_name == github.event.repository.default_branch ||
+       startsWith(github.event.head_commit.message, 'chore: release '))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # cargo publish verification and cargo-semver-checks build GPUI, which needs these.
+      - name: Install GPUI's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/publish@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cargo-registry-token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  # Opens a release PR into the branch this runs on.
+  release-pr:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+      # cargo publish verification and cargo-semver-checks build GPUI, which needs these.
+      - name: Install GPUI's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: retrokiller543/release-flow/release-pr@v1
+        with:
+          pre: ${{ inputs.pre }}
+          version: ${{ inputs.version }}
+          github-token: ${{ secrets.RELEASE_PLZ_TOKEN }}
