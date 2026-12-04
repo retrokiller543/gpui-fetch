@@ -171,6 +171,11 @@ fn key_named_cx_does_not_collide_with_the_app() {
         out.contains("fn fetch (cx : Self :: Key , __gpui_fetch_cx :"),
         "{out}"
     );
+    assert!(out.contains("fn f (__gpui_fetch_cx : & mut"), "{out}");
+    assert!(
+        out.contains("query :: < FQuery > (__gpui_fetch_cx , cx)"),
+        "{out}"
+    );
 }
 
 #[test]

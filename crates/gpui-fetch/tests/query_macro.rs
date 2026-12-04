@@ -49,6 +49,11 @@ async fn scaled(#[app] scale: Scale, value: u32) -> u32 {
 }
 
 #[query]
+async fn named_cx(cx: u32, #[app] scale: Scale) -> u32 {
+    cx * scale.0
+}
+
+#[query]
 async fn offloaded(cx: &mut AsyncApp, value: u32) -> u32 {
     let scale = cx.try_read_global(|scale: &Scale, _| scale.0).unwrap_or(1);
 
@@ -93,6 +98,7 @@ fn generated_types_follow_the_signature() {
     assert_query::<PlainQuery, u32, u32, Infallible>();
     assert_query::<WithAppQuery, u32, u32, Infallible>();
     assert_query::<ScaledQuery, u32, u32, Infallible>();
+    assert_query::<NamedCxQuery, u32, u32, Infallible>();
     assert_eq!(DoubledQuery::NAME, "doubled");
 }
 

@@ -11,6 +11,7 @@ const STRUCT_SUFFIX: &str = "Query";
 const IMPL_PREFIX: &str = "__gpui_fetch_";
 const APP_BINDING: &str = "__gpui_fetch_cx";
 const ASYNC_APP_BINDING: &str = "__gpui_fetch_async_cx";
+const ACCESSOR_APP_NAME: &str = "cx";
 
 pub fn query(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let options = Options::parse(attr)?;
@@ -299,17 +300,33 @@ impl<'a> Expansion<'a> {
             .iter()
             .map(|Param { ident, ty }| quote!(#ident: #ty));
         let key = self.key_tuple();
+        let cx = self.accessor_app_name();
 
         quote! {
             #(#doc_attrs)*
             #[must_use = "dropping the handle lets the query dispose of its state"]
             #vis fn #name(
-                cx: &mut #gpui::App,
+                #cx: &mut #gpui::App,
                 #(#params),*
             ) -> #gpui::Entity<#krate::QueryState<#struct_name>> {
-                <#gpui::App as #krate::QueryExt>::query::<#struct_name>(cx, #key)
+                <#gpui::App as #krate::QueryExt>::query::<#struct_name>(#cx, #key)
             }
         }
+    }
+
+    /// Names the accessor's `App` parameter `cx`, unless a key parameter already has that name.
+    fn accessor_app_name(&self) -> Ident {
+        let taken = self
+            .signature
+            .keys
+            .iter()
+            .any(|k| k.ident == ACCESSOR_APP_NAME);
+
+        if taken {
+            return format_ident!("{APP_BINDING}");
+        }
+
+        format_ident!("{ACCESSOR_APP_NAME}")
     }
 }
 
