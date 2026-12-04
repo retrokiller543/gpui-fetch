@@ -27,6 +27,10 @@ mod signature;
 ///
 /// * Every parameter becomes part of the cache key, so it must be owned and
 ///   `Clone + Eq + Hash + 'static` (`String` or `SharedString`, not `&str`).
+/// * A parameter marked `#[app]` is not part of the key: its value is read with
+///   `gpui_fetch::FromApp` on the main thread each time a fetch starts, then moved into the
+///   future. This is how a query on `Background` or `Tokio` reaches app state, such as a client
+///   stored as a `Global + Clone`.
 /// * A first parameter `cx: &mut AsyncApp` is not part of the key and implies `local`.
 /// * A return type whose last path segment is `Result` (`Result<T, E>`, `anyhow::Result<T>`,
 ///   `io::Result<T>`) sets `Output = T` and `Error = E`. Any other `T` sets `Output = T` and

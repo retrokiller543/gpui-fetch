@@ -1,8 +1,11 @@
 use syn::spanned::Spanned;
-use syn::{FnArg, Ident, Pat, PatType, ReturnType, Signature, Type};
+use syn::{Attribute, FnArg, Ident, Meta, Pat, PatType, ReturnType, Signature, Type};
 
-/// A parameter that is part of the cache key.
-pub struct KeyParam {
+/// The parameter attribute that reads a value from the `App` instead of the cache key.
+pub const APP_ATTR: &str = "app";
+
+/// A named, typed parameter of a `#[query]` function.
+pub struct Param {
     pub ident: Ident,
     pub ty: Type,
 }
@@ -18,7 +21,12 @@ pub enum Output {
 /// The parts of a `#[query]` function's signature the expansion needs.
 pub struct QuerySignature {
     pub takes_async_app: bool,
-    pub keys: Vec<KeyParam>,
+    /// Parameters that form the cache key, in declaration order.
+    pub keys: Vec<Param>,
+    /// `#[app]` parameters, read from the `App` when a fetch starts.
+    pub app: Vec<Param>,
+    /// Every parameter but `&mut AsyncApp`, in declaration order, as the function is called.
+    pub args: Vec<Ident>,
     pub output: Output,
 }
 
@@ -26,34 +34,74 @@ impl QuerySignature {
     pub fn parse(sig: &Signature) -> syn::Result<Self> {
         let mut takes_async_app = false;
         let mut keys = Vec::new();
+        let mut app = Vec::new();
+        let mut args = Vec::new();
 
         validate_shape(sig)?;
 
         for (index, arg) in sig.inputs.iter().enumerate() {
             let typed = typed_arg(arg)?;
+            let from_app = app_attr(&typed.attrs)?;
 
             if is_async_app_ref(&typed.ty) {
-                if index != 0 {
-                    return Err(syn::Error::new_spanned(
-                        &typed.ty,
-                        "`&mut AsyncApp` must be the first parameter of a #[query] function",
-                    ));
-                }
-
+                validate_async_app(typed, index, from_app)?;
                 takes_async_app = true;
 
                 continue;
             }
 
-            keys.push(key_param(typed)?);
+            let param = named_param(typed)?;
+
+            args.push(param.ident.clone());
+
+            if from_app {
+                reject_borrowed(&param.ty, "`#[app]` parameters are moved into the fetch")?;
+                app.push(param);
+            } else {
+                reject_non_key_type(&param.ty)?;
+                keys.push(param);
+            }
         }
 
         Ok(Self {
             takes_async_app,
             keys,
+            app,
+            args,
             output: output(&sig.output),
         })
     }
+}
+
+/// Returns whether the attributes mark an `#[app]` parameter, rejecting `#[app(...)]`.
+pub fn app_attr(attrs: &[Attribute]) -> syn::Result<bool> {
+    let Some(attr) = attrs.iter().find(|a| a.path().is_ident(APP_ATTR)) else {
+        return Ok(false);
+    };
+
+    if !matches!(attr.meta, Meta::Path(_)) {
+        return Err(syn::Error::new_spanned(attr, "`#[app]` takes no arguments"));
+    }
+
+    Ok(true)
+}
+
+fn validate_async_app(typed: &PatType, index: usize, from_app: bool) -> syn::Result<()> {
+    if from_app {
+        return Err(syn::Error::new_spanned(
+            typed,
+            "`&mut AsyncApp` is passed in by the query; it cannot be `#[app]`",
+        ));
+    }
+
+    if index != 0 {
+        return Err(syn::Error::new_spanned(
+            &typed.ty,
+            "`&mut AsyncApp` must be the first parameter of a #[query] function",
+        ));
+    }
+
+    Ok(())
 }
 
 fn validate_shape(sig: &Signature) -> syn::Result<()> {
@@ -91,7 +139,7 @@ fn typed_arg(arg: &FnArg) -> syn::Result<&PatType> {
     }
 }
 
-fn key_param(typed: &PatType) -> syn::Result<KeyParam> {
+fn named_param(typed: &PatType) -> syn::Result<Param> {
     let Pat::Ident(pat) = &*typed.pat else {
         return Err(syn::Error::new_spanned(
             &typed.pat,
@@ -106,9 +154,7 @@ fn key_param(typed: &PatType) -> syn::Result<KeyParam> {
         ));
     }
 
-    reject_non_key_type(&typed.ty)?;
-
-    Ok(KeyParam {
+    Ok(Param {
         ident: pat.ident.clone(),
         ty: (*typed.ty).clone(),
     })
@@ -125,12 +171,23 @@ fn is_async_app_ref(ty: &Type) -> bool {
                 && path.path.segments.last().is_some_and(|s| s.ident == "AsyncApp"))
 }
 
+fn reject_borrowed(ty: &Type, reason: &str) -> syn::Result<()> {
+    if let Type::Reference(_) = ty {
+        return Err(syn::Error::new(
+            ty.span(),
+            format!(
+                "{reason} and must be owned; use an owned or `Arc` type instead of a reference"
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
 fn reject_non_key_type(ty: &Type) -> syn::Result<()> {
+    reject_borrowed(ty, "query parameters are part of the cache key")?;
+
     let message = match ty {
-        Type::Reference(_) => {
-            "query parameters are part of the cache key and must be owned; \
-             use `String`, `SharedString` or `Arc<T>` instead of a reference"
-        }
         Type::ImplTrait(_) => "`impl Trait` parameters cannot be part of a query key",
         Type::TraitObject(_) => "trait objects cannot be part of a query key",
         Type::Infer(_) => "query parameter types must be spelled out",

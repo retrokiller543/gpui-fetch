@@ -48,7 +48,7 @@ compile_error!(
 compile_error!("gpui-fetch: enable exactly one of the `gpui` or `gpui-pre` features");
 
 mod async_value;
-mod element;
+mod compat;
 mod executor;
 mod query;
 mod stage;
@@ -59,13 +59,13 @@ pub use executor::tokio::Tokio;
 pub use executor::{Background, Executor};
 #[cfg(feature = "macros")]
 pub use gpui_fetch_macros::query;
-pub use query::{Query, QueryExt, QueryState};
+pub use query::{FromApp, Query, QueryExt, QueryState};
 pub use stage::{Failed, Loading, Ready, Stage};
 
 /// Items used by the code that `#[query]`, [`stage_view!`] and [`render_stage!`] expand to.
 #[doc(hidden)]
 pub mod __private {
-    pub use crate::element::{StageElement, stage_element};
+    pub use crate::compat::{StageElement, stage_element};
     pub use crate::query::QueryResult;
     pub use gpui;
 }
