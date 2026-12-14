@@ -64,8 +64,50 @@ parameter, and generates a unit struct (`UserPostsQuery`) implementing `Query`:
 | `name = Ident` | Name the generated struct (default: `UpperCamelCase` + `Query`). |
 | `crate = path` | Where gpui-fetch is, when renamed or re-exported. |
 
-Every parameter is part of the cache key, so it must be owned and `Clone + Eq + Hash + 'static`.
-A first parameter `cx: &mut AsyncApp` is not part of the key and implies `local`.
+Every parameter is part of the cache key, so it must be owned and `Clone + Eq + Hash + 'static`,
+except:
+
+- `#[app]` parameters, read from the `App` each time a fetch starts (see below);
+- a first parameter `cx: &mut AsyncApp`, which implies `local`.
+
+### App state
+
+A fetch on `Background` or `Tokio` runs off the main thread, where the `App` is out of reach.
+Mark a parameter `#[app]` and it is read with `FromApp` in `Query::fetch`, on the main thread,
+then moved into the future. Every `Global + Clone` implements `FromApp` by cloning itself:
+
+```rust
+#[derive(Clone)]
+struct Api(reqwest::Client);
+
+impl Global for Api {}
+
+#[query(executor = gpui_fetch::Tokio)]
+async fn item(#[app] api: Api, id: u64) -> reqwest::Result<Item> {
+    api.0.get(format!("{BASE}/item/{id}.json")).send().await?.json().await
+}
+
+cx.set_global(Api(reqwest::Client::new()));
+let item = item(cx, 42); // `api` is not an accessor argument and not part of the key
+```
+
+A refetch reads the value again, so a changed global applies on the next fetch. Implement
+`FromApp` by hand to derive a value from several globals or entities.
+
+When a fetch needs the app around its off-thread work too (to read state, then write the result
+back), take `cx: &mut AsyncApp`. The body then runs on the main thread, and
+`Executor::spawn_from` hands the rest to an executor, the same way with either GPUI flavor:
+
+```rust
+use gpui_fetch::{Executor, Tokio};
+
+#[query]
+async fn item(cx: &mut AsyncApp, id: u64) -> reqwest::Result<Item> {
+    let api = cx.try_read_global(|api: &Api, _| api.clone()).expect("Api is set");
+
+    Tokio::spawn_from(cx, async move { api.item(id).await }).await
+}
+```
 
 Reading a query from a view:
 

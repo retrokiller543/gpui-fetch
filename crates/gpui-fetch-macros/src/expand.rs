@@ -2,18 +2,32 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{Attribute, Ident, ItemFn, Path, Visibility};
+use syn::{Attribute, FnArg, Ident, ItemFn, Path, Visibility};
 
 use crate::options::{Execution, Options};
-use crate::signature::{KeyParam, Output, QuerySignature};
+use crate::signature::{APP_ATTR, Output, Param, QuerySignature};
 
 const STRUCT_SUFFIX: &str = "Query";
 const IMPL_PREFIX: &str = "__gpui_fetch_";
+const APP_BINDING: &str = "__gpui_fetch_cx";
+const ASYNC_APP_BINDING: &str = "__gpui_fetch_async_cx";
+const ACCESSOR_APP_NAME: &str = "cx";
 
 pub fn query(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let options = Options::parse(attr)?;
     let func: ItemFn = syn::parse2(item)?;
     let signature = QuerySignature::parse(&func.sig)?;
+
+    if let (Some(Execution::Executor(executor)), true) =
+        (&options.execution, signature.takes_async_app)
+    {
+        return Err(syn::Error::new_spanned(
+            executor,
+            "a query taking `&mut AsyncApp` runs on the main thread and cannot use an `executor`; \
+             hand the off-thread part to `Executor::spawn_from(cx, future)` in its body, \
+             or read app state with `#[app]` parameters instead",
+        ));
+    }
 
     Ok(Expansion::new(&options, &func, &signature).tokens())
 }
@@ -88,6 +102,12 @@ impl<'a> Expansion<'a> {
         impl_fn.vis = Visibility::Inherited;
         impl_fn.attrs = self.cfg_attrs.iter().map(|a| (*a).clone()).collect();
 
+        for arg in &mut impl_fn.sig.inputs {
+            if let FnArg::Typed(typed) = arg {
+                typed.attrs.retain(|a| !a.path().is_ident(APP_ATTR));
+            }
+        }
+
         quote! {
             #[doc(hidden)]
             #[allow(clippy::all)]
@@ -136,6 +156,7 @@ impl<'a> Expansion<'a> {
             )
         });
         let body = self.fetch_body();
+        let cx = format_ident!("{APP_BINDING}");
 
         quote! {
             #(#cfg_attrs)*
@@ -149,7 +170,7 @@ impl<'a> Expansion<'a> {
                 #[allow(unused_variables)]
                 fn fetch(
                     #key_pat: Self::Key,
-                    cx: &mut #gpui::App,
+                    #cx: &mut #gpui::App,
                 ) -> #gpui::Task<::core::result::Result<Self::Output, Self::Error>> {
                     #body
                 }
@@ -161,31 +182,43 @@ impl<'a> Expansion<'a> {
         let krate = self.krate;
         let gpui = quote!(#krate::__private::gpui);
         let impl_name = &self.impl_name;
-        let keys = self.signature.keys.iter().map(|k| &k.ident);
+        let cx = format_ident!("{APP_BINDING}");
+        let async_cx = format_ident!("{ASYNC_APP_BINDING}");
+        let args = &self.signature.args;
         let settle = self.settle();
-
-        match &self.execution {
+        let reads = self.signature.app.iter().map(|Param { ident, ty }| {
+            quote_spanned! { ty.span()=>
+                let #ident: #ty = <#ty as #krate::FromApp>::from_app(#cx);
+            }
+        });
+        let spawn = match &self.execution {
             Execution::Executor(executor) => quote! {
-                <#executor as #krate::Executor>::spawn(cx, async move {
-                    let __output = #impl_name(#(#keys),*).await;
+                <#executor as #krate::Executor>::spawn(#cx, async move {
+                    let __output = #impl_name(#(#args),*).await;
 
                     #settle
                 })
             },
             Execution::Local if self.signature.takes_async_app => quote! {
-                cx.spawn(async move |__cx: &mut #gpui::AsyncApp| {
-                    let __output = #impl_name(__cx, #(#keys),*).await;
+                #cx.spawn(async move |#async_cx: &mut #gpui::AsyncApp| {
+                    let __output = #impl_name(#async_cx, #(#args),*).await;
 
                     #settle
                 })
             },
             Execution::Local => quote! {
-                cx.spawn(async move |_: &mut #gpui::AsyncApp| {
-                    let __output = #impl_name(#(#keys),*).await;
+                #cx.spawn(async move |_: &mut #gpui::AsyncApp| {
+                    let __output = #impl_name(#(#args),*).await;
 
                     #settle
                 })
             },
+        };
+
+        quote! {
+            #(#reads)*
+
+            #spawn
         }
     }
 
@@ -214,7 +247,7 @@ impl<'a> Expansion<'a> {
         let types = self.signature.keys.iter().map(|k| &k.ty);
 
         match self.signature.keys.as_slice() {
-            [KeyParam { ty, .. }] => quote!(#ty),
+            [Param { ty, .. }] => quote!(#ty),
             _ => quote!((#(#types,)*)),
         }
     }
@@ -223,14 +256,14 @@ impl<'a> Expansion<'a> {
         let idents = self.signature.keys.iter().map(|k| &k.ident);
 
         match self.signature.keys.as_slice() {
-            [KeyParam { ident, .. }] => quote!(#ident),
+            [Param { ident, .. }] => quote!(#ident),
             _ => quote!((#(#idents,)*)),
         }
     }
 
     fn key_checks(&self) -> TokenStream {
         let cfg_attrs = &self.cfg_attrs;
-        let checks = self.signature.keys.iter().map(|KeyParam { ty, .. }| {
+        let checks = self.signature.keys.iter().map(|Param { ty, .. }| {
             quote_spanned! { ty.span()=> __assert_query_key::<#ty>(); }
         });
 
@@ -265,19 +298,35 @@ impl<'a> Expansion<'a> {
             .signature
             .keys
             .iter()
-            .map(|KeyParam { ident, ty }| quote!(#ident: #ty));
+            .map(|Param { ident, ty }| quote!(#ident: #ty));
         let key = self.key_tuple();
+        let cx = self.accessor_app_name();
 
         quote! {
             #(#doc_attrs)*
             #[must_use = "dropping the handle lets the query dispose of its state"]
             #vis fn #name(
-                cx: &mut #gpui::App,
+                #cx: &mut #gpui::App,
                 #(#params),*
             ) -> #gpui::Entity<#krate::QueryState<#struct_name>> {
-                <#gpui::App as #krate::QueryExt>::query::<#struct_name>(cx, #key)
+                <#gpui::App as #krate::QueryExt>::query::<#struct_name>(#cx, #key)
             }
         }
+    }
+
+    /// Names the accessor's `App` parameter `cx`, unless a key parameter already has that name.
+    fn accessor_app_name(&self) -> Ident {
+        let taken = self
+            .signature
+            .keys
+            .iter()
+            .any(|k| k.ident == ACCESSOR_APP_NAME);
+
+        if taken {
+            return format_ident!("{APP_BINDING}");
+        }
+
+        format_ident!("{ACCESSOR_APP_NAME}")
     }
 }
 
